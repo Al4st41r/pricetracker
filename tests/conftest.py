@@ -17,7 +17,7 @@ from werkzeug.serving import make_server
 os.environ.setdefault('SECRET_KEY', 'test-secret-key-for-testing-only')
 os.environ.setdefault('JS_APP_ROOT', '')
 
-from app import app as flask_app, db, User, TrackedItem, PriceHistory  # noqa: E402
+from app import app as flask_app, db, User, TrackedItem, PriceHistory, DEFAULT_DATABASE_PATH  # noqa: E402
 
 TEST_HOST = '127.0.0.1'
 TEST_PORT = 9753
@@ -28,12 +28,20 @@ TEST_PORT = 9753
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(scope='session')
-def app(tmp_path_factory):
-    """Configure the Flask app with a temporary test database."""
-    db_path = tmp_path_factory.mktemp('testdb') / 'test.db'
+def app():
+    """Configure the Flask app against the temporary test database.
+
+    The database URL comes from DATABASE_URL, set by the root conftest.py
+    before app is imported; setting SQLALCHEMY_DATABASE_URI here would be
+    ignored because the engine is already bound.
+    """
+    with flask_app.app_context():
+        engine_db = os.path.realpath(db.engine.url.database or '')
+    if engine_db == os.path.realpath(DEFAULT_DATABASE_PATH):
+        pytest.exit('Refusing to run: tests are bound to the live database '
+                    f'{DEFAULT_DATABASE_PATH}', returncode=1)
     flask_app.config.update({
         'TESTING': True,
-        'SQLALCHEMY_DATABASE_URI': f'sqlite:///{db_path}',
         'SECRET_KEY': 'test-secret-key-for-testing-only',
         'JS_APP_ROOT': '',
         'WTF_CSRF_ENABLED': False,

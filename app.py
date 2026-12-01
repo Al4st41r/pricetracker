@@ -38,7 +38,16 @@ _secret_key = os.environ.get('SECRET_KEY')
 if not _secret_key:
     raise RuntimeError("SECRET_KEY environment variable is not set. Add it to your .env file.")
 app.config['SECRET_KEY'] = _secret_key
-app.config['SQLALCHEMY_DATABASE_URI'] = f"sqlite:///{os.path.join(os.path.dirname(os.path.abspath(__file__)), 'instance', 'pricetracker.db')}"
+INSTANCE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'instance')
+DEFAULT_DATABASE_PATH = os.path.join(INSTANCE_DIR, 'pricetracker.db')
+# DATABASE_URL overrides the default SQLite file. The test suite sets it so
+# tests never touch the live database: Flask-SQLAlchemy binds the engine when
+# SQLAlchemy(app) runs, so changing the config afterwards has no effect.
+_database_url = os.environ.get('DATABASE_URL')
+if not _database_url:
+    os.makedirs(INSTANCE_DIR, exist_ok=True)
+    _database_url = f"sqlite:///{DEFAULT_DATABASE_PATH}"
+app.config['SQLALCHEMY_DATABASE_URI'] = _database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['JS_APP_ROOT'] = os.environ.get('JS_APP_ROOT', '/pricetracker')
 

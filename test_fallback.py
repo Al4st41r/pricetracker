@@ -1,12 +1,16 @@
 
 import unittest
 from unittest.mock import patch, MagicMock
+import os
+
+# Must be set before app is imported: the engine is bound at import time.
+os.environ.setdefault('DATABASE_URL', 'sqlite:///:memory:')
+
 from app import app, db, TrackedItem, User, check_prices, update_item_price
 import datetime
 
 class TestFallbackSystem(unittest.TestCase):
     def setUp(self):
-        app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
         app.config['TESTING'] = True
         self.app_context = app.app_context()
         self.app_context.push()
