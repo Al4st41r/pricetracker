@@ -196,7 +196,7 @@ fetch(`${APPLICATION_ROOT}/discover_price`, {
 
 ### Known Issues
 
-**Browser Cache**: Users must hard-refresh (Ctrl+Shift+R) after deployment to get updated JavaScript. Old cached versions may attempt to use deprecated `/proxy` endpoint.
+**Static asset caching**: Templates must reference local CSS/JS with `{{ static_url('path') }}`, not `url_for('static', ...)`. `static_url()` appends a content hash (`?v=<md5[:8]>`, memoised by mtime and size), In production nginx serves `/pricetracker/static/` directly with `expires 1y` and `Cache-Control: public, immutable` (in `architools.conf`); an `after_request` hook applies equivalent headers to versioned URLs when Flask serves static files in development. Browsers therefore load updated files automatically; no hard refresh is needed.
 
 **Timeout Handling**: Pages that take >30 seconds to load will timeout. Error message returned to user.
 
@@ -260,14 +260,13 @@ Located in `debug/` directory:
 2. Test locally using `uv run python app.py`
 3. **For Python code changes only**: Restart systemd service: `sudo systemctl restart pricetracker.service`
 4. **For static/template changes**: No deployment needed (files are symlinked)
-5. **CRITICAL**: Hard-refresh browser cache (Ctrl+Shift+R) to load new JavaScript/CSS
-6. Check logs: `journalctl -u pricetracker.service -f`
+5. Check logs: `journalctl -u pricetracker.service -f`
 
 **File Structure**:
 - `/var/www/html/pricetracker/static/` → symlinked to `/home/pi/WebApps/pricetracker/static/`
 - `/var/www/html/pricetracker/templates/` → symlinked to `/home/pi/WebApps/pricetracker/templates/`
 
-**Note**: Browser cache issues are common after updates. If users report errors like "HTTP 0 error" or requests to old endpoints (e.g., `/proxy`), instruct them to hard-refresh their browser.
+**Note**: Static assets are cache-busted by content hash, so stale JS/CSS should not occur. If a new template references a local asset, use `static_url()` so it is versioned.
 
 ## Current Status (29 December 2025)
 

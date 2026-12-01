@@ -18,6 +18,7 @@ import socket
 import ipaddress
 import smtplib
 import ssl
+import hashlib
 import email.utils
 from email.message import EmailMessage
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -171,16 +172,48 @@ def guard_browser_page(page):
         return route.continue_()
     page.route('**/*', handler)
 
+_static_hash_cache = {}
+
+def static_file_hash(filename):
+    """Return the first 8 hex characters of the MD5 of a static file's contents.
+
+    Results are memoised against (mtime, size), so the file is only re-hashed
+    when it changes on disk. Returns None if the file cannot be read.
+    """
+    path = os.path.join(app.static_folder, filename)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    cached = _static_hash_cache.get(path)
+    if cached and cached[0] == key:
+        return cached[1]
+    try:
+        with open(path, 'rb') as fh:
+            digest = hashlib.md5(fh.read(), usedforsecurity=False).hexdigest()[:8]
+    except OSError:
+        return None
+    _static_hash_cache[path] = (key, digest)
+    return digest
+
 @app.context_processor
 def static_helpers():
     def static_url(filename):
-        """Static URL with a modification-time query string so edits bust caches."""
-        try:
-            version = int(os.path.getmtime(os.path.join(app.static_folder, filename)))
-        except OSError:
-            version = APP_VERSION
+        """Static URL with a content-hash query string so edits bust browser caches."""
+        version = static_file_hash(filename) or APP_VERSION
         return url_for('static', filename=filename, v=version)
     return {'static_url': static_url}
+
+@app.after_request
+def cache_versioned_static(response):
+    """Versioned static URLs change whenever the content changes, so they can be cached for a year."""
+    if request.endpoint == 'static' and request.args.get('v') and response.status_code == 200:
+        response.cache_control.public = True
+        response.cache_control.max_age = 31536000
+        response.cache_control.immutable = True
+        response.cache_control.no_cache = None
+    return response
 
 def _smtp_settings():
     """Read SMTP settings from the environment. Returns None if SMTP_HOST is unset."""

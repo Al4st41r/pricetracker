@@ -41,7 +41,7 @@ sudo systemctl restart pricetracker.service
 journalctl -u pricetracker.service -f
 ```
 
-**Important:** Static files and templates are symlinked to `/var/www/html/pricetracker/`, so changes are immediately reflected. After modifying CSS/JS/HTML, hard-refresh your browser (Ctrl+Shift+R) to clear cached files. Only Python code changes require a service restart.
+**Important:** Static files and templates are symlinked to `/var/www/html/pricetracker/`, so changes are immediately reflected. Local CSS and JS are referenced through `static_url()`, which appends a content hash (`?v=<md5[:8]>`), so browsers fetch updated files automatically without a hard refresh. Only Python code changes require a service restart.
 
 ## Project Structure
 
@@ -142,7 +142,6 @@ The parser will be automatically loaded at startup.
 
 ## Known Issues
 
-- **Browser cache:** Users must hard-refresh (Ctrl+Shift+R) after deployment to load new JavaScript/CSS
 - **Timeout:** Pages taking >30 seconds to load will timeout
 - **Email notifications:** Currently a placeholder function (not implemented)
 
