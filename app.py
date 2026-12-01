@@ -16,6 +16,10 @@ import base64
 import logging
 import socket
 import ipaddress
+import smtplib
+import ssl
+import email.utils
+from email.message import EmailMessage
 from werkzeug.middleware.proxy_fix import ProxyFix
 from urllib.parse import urljoin, urlparse
 from datetime import datetime, timedelta
@@ -178,14 +182,75 @@ def static_helpers():
         return url_for('static', filename=filename, v=version)
     return {'static_url': static_url}
 
+def _smtp_settings():
+    """Read SMTP settings from the environment. Returns None if SMTP_HOST is unset."""
+    host = os.environ.get('SMTP_HOST', '').strip()
+    if not host:
+        return None
+    security = os.environ.get('SMTP_SECURITY', '').strip().lower()
+    port = int(os.environ.get('SMTP_PORT') or (465 if security == 'ssl' else 587))
+    if not security:
+        security = 'ssl' if port == 465 else 'starttls'
+    if security not in ('ssl', 'starttls', 'none'):
+        raise ValueError(f"SMTP_SECURITY must be ssl, starttls or none, not {security!r}")
+    username = os.environ.get('SMTP_USERNAME', '').strip()
+    return {
+        'host': host,
+        'port': port,
+        'security': security,
+        'username': username,
+        'password': os.environ.get('SMTP_PASSWORD', ''),
+        'sender': os.environ.get('SMTP_SENDER', '').strip() or username,
+        'timeout': float(os.environ.get('SMTP_TIMEOUT') or 20),
+    }
+
+
 def send_email(to, subject, body):
-    # This is a dummy email function. In a real application, you would use
-    # a library like smtplib to send emails.
-    print("---- SENDING EMAIL ----")
-    print(f"To: {to}")
-    print(f"Subject: {subject}")
-    print(f"Body: {body}")
-    print("-----------------------")
+    """Send a plain-text email via SMTP. Returns True on success, False otherwise.
+
+    Never raises: a mail failure must not abort the nightly price check.
+    If SMTP_HOST is not configured, the message is logged and not sent.
+    """
+    if not to:
+        logger.warning("send_email: no recipient address; skipping '%s'", subject)
+        return False
+    try:
+        cfg = _smtp_settings()
+    except ValueError as e:
+        logger.error("send_email: invalid SMTP configuration: %s", e)
+        return False
+    if cfg is None:
+        logger.warning("send_email: SMTP_HOST not set; email to %s not sent (subject: %s)", to, subject)
+        return False
+    if not cfg['sender']:
+        logger.error("send_email: SMTP_SENDER (or SMTP_USERNAME) must be set")
+        return False
+
+    msg = EmailMessage()
+    msg['From'] = cfg['sender']
+    msg['To'] = to
+    msg['Subject'] = subject
+    msg['Date'] = email.utils.formatdate(localtime=True)
+    msg['Message-ID'] = email.utils.make_msgid()
+    msg.set_content(body)
+
+    try:
+        if cfg['security'] == 'ssl':
+            server = smtplib.SMTP_SSL(cfg['host'], cfg['port'], timeout=cfg['timeout'],
+                                      context=ssl.create_default_context())
+        else:
+            server = smtplib.SMTP(cfg['host'], cfg['port'], timeout=cfg['timeout'])
+        with server:
+            if cfg['security'] == 'starttls':
+                server.starttls(context=ssl.create_default_context())
+            if cfg['username']:
+                server.login(cfg['username'], cfg['password'])
+            server.send_message(msg)
+    except (smtplib.SMTPException, OSError) as e:
+        logger.error("send_email: failed to send to %s via %s:%s: %s", to, cfg['host'], cfg['port'], e)
+        return False
+    logger.info("send_email: sent '%s' to %s", subject, to)
+    return True
 
 
 def detect_currency(price_str):
