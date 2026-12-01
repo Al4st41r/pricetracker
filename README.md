@@ -7,7 +7,7 @@ A Flask web application that monitors product prices from online stores and aler
 ## Features
 
 - Track product prices from various online retailers
-- Automatic daily price checks (midnight)
+- Automatic price checks (midnight daily by default; schedule is configurable)
 - Email notifications when target prices are reached
 - Browser emulation to bypass bot protection (Playwright)
 - Visual price element selector with auto-detection
@@ -42,6 +42,35 @@ journalctl -u pricetracker.service -f
 ```
 
 **Important:** Static files and templates are symlinked to `/var/www/html/pricetracker/`, so changes are immediately reflected. Local CSS and JS are referenced through `static_url()`, which appends a content hash (`?v=<md5[:8]>`), so browsers fetch updated files automatically without a hard refresh. Only Python code changes require a service restart.
+
+## Configuration
+
+### Price check schedule
+
+By default the price check runs once a day at midnight (server local time). Two optional environment variables, set in `.env` (see `.env.example`), change this:
+
+| Variable | Description | Default |
+|---|---|---|
+| `PRICE_CHECK_TIMES` | Comma-separated list of 24-hour `HH:MM` times (server local time) at which the check runs. | `00:00` |
+| `PRICE_CHECK_INTERVAL_HOURS` | A positive number of hours (decimals allowed, minimum `0.25`). Checks run every N hours from service start, and `PRICE_CHECK_TIMES` is ignored. | unset |
+
+Examples:
+
+```bash
+# Twice daily, at 06:00 and 18:00
+PRICE_CHECK_TIMES=06:00,18:00
+
+# Every 30 minutes from service start (PRICE_CHECK_TIMES is ignored)
+PRICE_CHECK_INTERVAL_HOURS=0.5
+```
+
+Invalid values are logged as a warning and the application falls back to the default (midnight daily). Restart the service for changes to take effect:
+
+```bash
+sudo systemctl restart pricetracker.service
+```
+
+The active schedule is shown on the Settings page, under the account details.
 
 ## Project Structure
 
@@ -152,7 +181,7 @@ The parser will be automatically loaded at startup.
 - Flask-SQLAlchemy - Database ORM
 - BeautifulSoup4 - HTML parsing
 - Playwright - Browser automation
-- Schedule - Daily price check scheduler
+- Schedule - Price check scheduler
 
 ## Documentation
 

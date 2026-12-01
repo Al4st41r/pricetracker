@@ -46,7 +46,8 @@
 
                 <div class="info-box">
                     <p><strong>Username:</strong> {{ current_user.username }}</p>
-                    <p style="margin: 0;"><strong>Email:</strong> {{ current_user.email }}</p>
+                    <p><strong>Email:</strong> {{ current_user.email }}</p>
+                    <p style="margin: 0;"><strong>Price check schedule:</strong> {{ check_schedule }}</p>
                 </div>
 
                 <form action="{{ url_for('reset_password_request') }}" method="post" class="mt-2">

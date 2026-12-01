@@ -371,7 +371,8 @@ def logout():
 @app.route('/settings')
 @login_required
 def settings():
-    return render_template('settings.html')
+    return render_template('settings.html',
+                           check_schedule=describe_check_schedule(get_check_schedule()))
 
 
 @app.route('/reset_password_request', methods=['POST'])
@@ -967,6 +968,65 @@ def safe_check_prices():
         logger.exception("Scheduled price check failed")
 
 
+DEFAULT_CHECK_TIMES = ('00:00',)
+MIN_CHECK_INTERVAL_HOURS = 0.25
+_TIME_RE = re.compile(r'^([01]\d|2[0-3]):[0-5]\d$')
+
+
+def get_check_schedule(environ=None):
+    """Read the price check schedule from the environment.
+
+    PRICE_CHECK_INTERVAL_HOURS (positive number, >= 0.25) takes precedence and
+    runs checks every N hours. Otherwise PRICE_CHECK_TIMES is a comma-separated
+    list of HH:MM times for daily checks. Invalid values fall back to midnight.
+    Returns {'mode': 'interval', 'hours': float} or {'mode': 'daily', 'times': [...]}.
+    """
+    env = os.environ if environ is None else environ
+    raw_interval = (env.get('PRICE_CHECK_INTERVAL_HOURS') or '').strip()
+    if raw_interval:
+        try:
+            hours = float(raw_interval)
+            if not hours >= MIN_CHECK_INTERVAL_HOURS or hours == float('inf'):
+                raise ValueError
+            return {'mode': 'interval', 'hours': hours}
+        except ValueError:
+            logger.warning("Invalid PRICE_CHECK_INTERVAL_HOURS=%r (minimum %s); "
+                           "using default schedule", raw_interval, MIN_CHECK_INTERVAL_HOURS)
+            return {'mode': 'daily', 'times': list(DEFAULT_CHECK_TIMES)}
+
+    raw_times = (env.get('PRICE_CHECK_TIMES') or '').strip()
+    if raw_times:
+        times = [t.strip() for t in raw_times.split(',') if t.strip()]
+        if times and all(_TIME_RE.match(t) for t in times):
+            return {'mode': 'daily', 'times': sorted(set(times))}
+        logger.warning("Invalid PRICE_CHECK_TIMES=%r (expected HH:MM[,HH:MM...]); "
+                       "using default schedule", raw_times)
+    return {'mode': 'daily', 'times': list(DEFAULT_CHECK_TIMES)}
+
+
+def describe_check_schedule(sched):
+    """Human-readable description of a schedule from get_check_schedule()."""
+    if sched['mode'] == 'interval':
+        hours = sched['hours']
+        if hours < 1:
+            return f"Every {round(hours * 60)} minutes"
+        label = f"{hours:g} hour" + ("" if hours == 1 else "s")
+        return f"Every {label}"
+    return "Daily at " + ", ".join(sched['times'])
+
+
+def configure_scheduler(scheduler=schedule, sched=None):
+    """Register the price check job(s) on a `schedule` scheduler."""
+    sched = sched or get_check_schedule()
+    if sched['mode'] == 'interval':
+        scheduler.every(round(sched['hours'] * 60)).minutes.do(safe_check_prices)
+    else:
+        for t in sched['times']:
+            scheduler.every().day.at(t).do(safe_check_prices)
+    logger.info("Price check schedule: %s", describe_check_schedule(sched))
+    return sched
+
+
 def run_scheduler():
     while True:
         try:
@@ -979,8 +1039,8 @@ if __name__ == '__main__':
     with app.app_context():
         db.create_all()
         ensure_schema()
-    # Schedule the price checking function to run once a day
-    schedule.every().day.at("00:00").do(safe_check_prices) # Run at midnight
+    # Schedule price checks (PRICE_CHECK_TIMES / PRICE_CHECK_INTERVAL_HOURS; default midnight daily)
+    configure_scheduler()
 
     # Start the scheduler in a separate thread
     scheduler_thread = threading.Thread(target=run_scheduler)

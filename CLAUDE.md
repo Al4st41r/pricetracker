@@ -112,8 +112,8 @@ bash backup.sh <new_version>
 
 ### Background Tasks
 
-Price checking runs in a separate daemon thread using the `schedule` library:
-- Scheduled for midnight daily (`schedule.every().day.at("00:00")`)
+Price checking runs in a separate daemon thread using the `schedule` library (configurable via `PRICE_CHECK_TIMES` or `PRICE_CHECK_INTERVAL_HOURS`; see README):
+- Default: midnight daily; `configure_scheduler()` registers the jobs
 - Runs `check_prices()` function within Flask app context
 - Updates database with new prices and sends email alerts when target prices are met
 
