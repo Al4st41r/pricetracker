@@ -19,6 +19,8 @@ import ipaddress
 import smtplib
 import ssl
 import hashlib
+import hmac
+import secrets
 import email.utils
 from email.message import EmailMessage
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -81,6 +83,11 @@ class User(UserMixin, db.Model):
     password_hash = db.Column(db.String(128))
     email_notifications = db.Column(db.Boolean, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    # Personal API token for the bookmarklet and iOS Shortcut. Only a SHA-256
+    # hash is stored; the plaintext is shown once, when it is generated.
+    api_token_hash = db.Column(db.String(64), index=True)
+    api_token_created_at = db.Column(db.DateTime)
+    api_token_expires_at = db.Column(db.DateTime)
     items = db.relationship('TrackedItem', backref='owner', lazy=True)
 
     def set_password(self, password):
@@ -349,7 +356,12 @@ def _register_rate_limited(ip):
     return limited
 
 _ADDED_COLUMNS = {
-    'user': {'created_at': 'DATETIME'},
+    'user': {
+        'created_at': 'DATETIME',
+        'api_token_hash': 'VARCHAR(64)',
+        'api_token_created_at': 'DATETIME',
+        'api_token_expires_at': 'DATETIME',
+    },
     'tracked_item': {
         'page_timeout_ms': 'INTEGER',
         'last_check_status': 'VARCHAR(20)',
@@ -400,11 +412,113 @@ def logout():
     flash('You have been logged out.', 'success')
     return redirect(url_for('index'))
 
+# --- Personal API tokens (bookmarklet / iOS Shortcut) ---
+
+API_TOKEN_PREFIX = 'pt_'
+DEFAULT_API_TOKEN_TTL_DAYS = 90
+
+
+def get_api_token_ttl_days(environ=None):
+    """Token lifetime in days from API_TOKEN_TTL_DAYS (default 90, 0 = no expiry)."""
+    env = os.environ if environ is None else environ
+    raw = (env.get('API_TOKEN_TTL_DAYS') or '').strip()
+    if not raw:
+        return DEFAULT_API_TOKEN_TTL_DAYS
+    try:
+        days = int(raw)
+    except ValueError:
+        logger.warning("Invalid API_TOKEN_TTL_DAYS %r; using %d", raw, DEFAULT_API_TOKEN_TTL_DAYS)
+        return DEFAULT_API_TOKEN_TTL_DAYS
+    return max(0, min(days, 3650))
+
+
+def hash_api_token(token):
+    return hashlib.sha256(token.encode('utf-8')).hexdigest()
+
+
+def issue_api_token(user, now=None):
+    """Create a new token for user, replacing any previous one. Returns the plaintext."""
+    now = now or datetime.utcnow()
+    token = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    ttl = get_api_token_ttl_days()
+    user.api_token_hash = hash_api_token(token)
+    user.api_token_created_at = now
+    user.api_token_expires_at = now + timedelta(days=ttl) if ttl else None
+    return token
+
+
+def revoke_api_token(user):
+    user.api_token_hash = None
+    user.api_token_created_at = None
+    user.api_token_expires_at = None
+
+
+def user_from_api_token(token, now=None):
+    """Return the User owning a valid, unexpired token, or None."""
+    if not token or not token.startswith(API_TOKEN_PREFIX) or len(token) > 200:
+        return None
+    digest = hash_api_token(token)
+    user = User.query.filter_by(api_token_hash=digest).first()
+    if not user or not hmac.compare_digest(user.api_token_hash, digest):
+        return None
+    if user.api_token_expires_at and (now or datetime.utcnow()) >= user.api_token_expires_at:
+        return None
+    return user
+
+
+def bearer_token_from_request():
+    header = request.headers.get('Authorization', '')
+    scheme, _, value = header.partition(' ')
+    if scheme.lower() == 'bearer' and value.strip():
+        return value.strip()
+    return None
+
+
+def _render_settings(new_token=None):
+    return render_template(
+        'settings.html',
+        check_schedule=describe_check_schedule(get_check_schedule()),
+        new_token=new_token,
+        api_token_ttl_days=get_api_token_ttl_days(),
+        api_add_item_url=url_for('api_add_item', _external=True),
+        quick_add_url=url_for('quick_add', _external=True),
+        now=datetime.utcnow(),
+    )
+
+
 @app.route('/settings')
 @login_required
 def settings():
-    return render_template('settings.html',
-                           check_schedule=describe_check_schedule(get_check_schedule()))
+    return _render_settings()
+
+
+@app.route('/settings/api_token', methods=['POST'])
+@login_required
+def regenerate_api_token():
+    """Generate (or replace) the user's API token and show it once."""
+    token = issue_api_token(current_user)
+    db.session.commit()
+    response = app.make_response(_render_settings(new_token=token))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route('/settings/api_token/revoke', methods=['POST'])
+@login_required
+def revoke_api_token_route():
+    revoke_api_token(current_user)
+    db.session.commit()
+    flash('API token revoked. Existing bookmarklets and shortcuts no longer work.', 'success')
+    return redirect(url_for('settings'))
+
+
+@app.route('/quick_add')
+def quick_add():
+    """Landing page opened by the bookmarklet; it calls /api/add_item with the token."""
+    response = app.make_response(render_template('quick_add.html'))
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
 
 
 @app.route('/reset_password_request', methods=['POST'])
@@ -503,6 +617,120 @@ class BrowserCheckTimeout(Exception):
     """Playwright page load exceeded the configured timeout."""
 
 
+PRICE_DETECTION_JS = '''() => {
+    const currencySymbols = ['£', '$', '€'];
+    const priceRegex = /([£$€]\\s*\\d+[.,]\\d{2})/;
+
+    let potentialElements = [];
+
+    // Look for itemprop="price"
+    const itempropElements = Array.from(document.querySelectorAll('[itemprop="price"]'));
+    potentialElements.push(...itempropElements);
+
+    // Look for common price class names
+    const priceClassElements = Array.from(document.querySelectorAll('[class*="price"], [class*="Price"]'));
+    potentialElements.push(...priceClassElements);
+
+    // Search for elements containing currency symbols (leaf nodes only)
+    const allElements = Array.from(document.querySelectorAll('*'));
+    for (const element of allElements) {
+        if (element.children.length === 0) {
+            const text = element.textContent.trim();
+            if (currencySymbols.some(symbol => text.includes(symbol))) {
+                potentialElements.push(element);
+            }
+        }
+    }
+
+    // Rank elements
+    const rankedElements = potentialElements.map(el => {
+        // Skip hidden elements
+        if (el.offsetParent === null) return null;
+
+        const text = el.textContent.trim();
+        const match = text.match(priceRegex);
+
+        if (match) {
+            let score = 1 / (text.length + 1);
+
+            // Boost score for semantic markup
+            if (el.hasAttribute('itemprop') && el.getAttribute('itemprop') === 'price') {
+                score += 10;
+            }
+
+            // Boost score for price-related classes
+            const className = el.className.toLowerCase();
+            if (className.includes('price')) {
+                score += 5;
+            }
+
+            // Generate selector
+            let selector = '';
+            if (el.id) {
+                selector = '#' + el.id;
+            } else if (el.className) {
+                selector = '.' + el.className.split(' ')[0];
+            } else {
+                // Fallback to tag name
+                selector = el.tagName.toLowerCase();
+            }
+
+            return {
+                price: match[1],
+                score: score,
+                selector: selector,
+                text: text
+            };
+        }
+        return null;
+    }).filter(Boolean);
+
+    // Sort by score
+    rankedElements.sort((a, b) => b.score - a.score);
+
+    return rankedElements[0] || null;
+}'''
+
+
+def run_price_discovery(url, timeout_ms=None):
+    """Load url in headless Chromium and auto-detect its price.
+
+    Returns {'price', 'selector', 'page_title', 'screenshot'}; price and
+    selector are None when nothing was detected. Raises PlaywrightTimeoutError
+    when the page does not load within timeout_ms. The caller must have
+    validated url with validate_public_url().
+    """
+    timeout_ms = timeout_ms or get_playwright_timeout_ms()
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            context = browser.new_context(
+                viewport={'width': 1280, 'height': 720},
+                user_agent=USER_AGENT
+            )
+            page = context.new_page()
+            guard_browser_page(page)
+
+            print(f"Navigating to {url}...")
+            page.goto(url, wait_until='networkidle', timeout=timeout_ms)
+
+            # Wait a bit for any dynamic content
+            page.wait_for_timeout(2000)
+
+            page_title = page.title()
+            price_data = page.evaluate(PRICE_DETECTION_JS)
+            screenshot_bytes = page.screenshot(full_page=False)
+        finally:
+            browser.close()
+
+    return {
+        'price': price_data['price'] if price_data else None,
+        'selector': price_data['selector'] if price_data else None,
+        'page_title': page_title,
+        'screenshot': base64.b64encode(screenshot_bytes).decode('utf-8'),
+    }
+
+
 @app.route('/discover_price', methods=['POST'])
 @login_required
 def discover_price():
@@ -523,123 +751,7 @@ def discover_price():
 
     timeout_ms = get_playwright_timeout_ms()
     try:
-        with sync_playwright() as p:
-            # Launch browser
-            browser = p.chromium.launch(headless=True)
-            context = browser.new_context(
-                viewport={'width': 1280, 'height': 720},
-                user_agent=USER_AGENT
-            )
-            page = context.new_page()
-            guard_browser_page(page)
-
-            # Navigate to the page
-            print(f"Navigating to {url}...")
-            page.goto(url, wait_until='networkidle', timeout=timeout_ms)
-
-            # Wait a bit for any dynamic content
-            page.wait_for_timeout(2000)
-
-            # Get page title
-            page_title = page.title()
-
-            # Run auto-detection script in browser context
-            price_data = page.evaluate('''() => {
-                const currencySymbols = ['£', '$', '€'];
-                const priceRegex = /([£$€]\\s*\\d+[.,]\\d{2})/;
-
-                let potentialElements = [];
-
-                // Look for itemprop="price"
-                const itempropElements = Array.from(document.querySelectorAll('[itemprop="price"]'));
-                potentialElements.push(...itempropElements);
-
-                // Look for common price class names
-                const priceClassElements = Array.from(document.querySelectorAll('[class*="price"], [class*="Price"]'));
-                potentialElements.push(...priceClassElements);
-
-                // Search for elements containing currency symbols (leaf nodes only)
-                const allElements = Array.from(document.querySelectorAll('*'));
-                for (const element of allElements) {
-                    if (element.children.length === 0) {
-                        const text = element.textContent.trim();
-                        if (currencySymbols.some(symbol => text.includes(symbol))) {
-                            potentialElements.push(element);
-                        }
-                    }
-                }
-
-                // Rank elements
-                const rankedElements = potentialElements.map(el => {
-                    // Skip hidden elements
-                    if (el.offsetParent === null) return null;
-
-                    const text = el.textContent.trim();
-                    const match = text.match(priceRegex);
-
-                    if (match) {
-                        let score = 1 / (text.length + 1);
-
-                        // Boost score for semantic markup
-                        if (el.hasAttribute('itemprop') && el.getAttribute('itemprop') === 'price') {
-                            score += 10;
-                        }
-
-                        // Boost score for price-related classes
-                        const className = el.className.toLowerCase();
-                        if (className.includes('price')) {
-                            score += 5;
-                        }
-
-                        // Generate selector
-                        let selector = '';
-                        if (el.id) {
-                            selector = '#' + el.id;
-                        } else if (el.className) {
-                            selector = '.' + el.className.split(' ')[0];
-                        } else {
-                            // Fallback to tag name
-                            selector = el.tagName.toLowerCase();
-                        }
-
-                        return {
-                            price: match[1],
-                            score: score,
-                            selector: selector,
-                            text: text
-                        };
-                    }
-                    return null;
-                }).filter(Boolean);
-
-                // Sort by score
-                rankedElements.sort((a, b) => b.score - a.score);
-
-                return rankedElements[0] || null;
-            }''')
-
-            # Take screenshot
-            screenshot_bytes = page.screenshot(full_page=False)
-            screenshot_base64 = base64.b64encode(screenshot_bytes).decode('utf-8')
-
-            browser.close()
-
-            if price_data:
-                return jsonify({
-                    'success': True,
-                    'price': price_data['price'],
-                    'selector': price_data['selector'],
-                    'page_title': page_title,
-                    'screenshot': screenshot_base64
-                })
-            else:
-                return jsonify({
-                    'success': False,
-                    'error': 'Could not auto-detect price on this page. Please use the manual inspector.',
-                    'page_title': page_title,
-                    'screenshot': screenshot_base64
-                })
-
+        result = run_price_discovery(url, timeout_ms)
     except PlaywrightTimeoutError:
         return jsonify({'error': f'Page took longer than {timeout_ms // 1000}s to load. Please try again.'}), 504
     except Exception as e:
@@ -647,6 +759,176 @@ def discover_price():
         import traceback
         traceback.print_exc()
         return jsonify({'error': f'Error loading page: {str(e)}'}), 500
+
+    if result['price']:
+        return jsonify({
+            'success': True,
+            'price': result['price'],
+            'selector': result['selector'],
+            'page_title': result['page_title'],
+            'screenshot': result['screenshot']
+        })
+    return jsonify({
+        'success': False,
+        'error': 'Could not auto-detect price on this page. Please use the manual inspector.',
+        'page_title': result['page_title'],
+        'screenshot': result['screenshot']
+    })
+
+
+# --- Token-authenticated API (bookmarklet / iOS Shortcut) ---
+
+API_CORS_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Max-Age': '600',
+}
+
+DEFAULT_TARGET_DISCOUNT = 0.10
+
+
+def _api_response(payload, status=200):
+    response = jsonify(payload)
+    response.status_code = status
+    response.headers.update(API_CORS_HEADERS)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+def _api_error(message, status, **extra):
+    return _api_response({'success': False, 'error': message, **extra}, status)
+
+
+def parse_price_value(raw):
+    """'£1,299.00' -> 1299.0, '€4,99' -> 4.99; None if no number."""
+    text = re.sub(r'[^\d.,]', '', raw or '')
+    if re.search(r',\d{2}$', text) and '.' not in text:
+        text = text[:-3].replace(',', '') + '.' + text[-2:]
+    else:
+        text = text.replace(',', '')
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _item_payload(item):
+    return {
+        'id': item.id,
+        'name': item.product_name,
+        'url': item.url,
+        'current_price': item.current_price,
+        'target_price': item.target_price,
+        'currency': item.currency,
+    }
+
+
+@app.route('/api/add_item', methods=['POST', 'OPTIONS'])
+def api_add_item():
+    """Track a product page from the bookmarklet or iOS Shortcut.
+
+    Auth: 'Authorization: Bearer <token>' (personal token from Settings).
+    Body: JSON {"url": "...", "target_price": optional number}. Runs the
+    Playwright discovery used by /discover_price and tracks the item with the
+    detected selector. Without target_price the target is 10% below the
+    detected price; it can be edited on the dashboard.
+    """
+    if request.method == 'OPTIONS':
+        return _api_response({}, 204)
+
+    user = user_from_api_token(bearer_token_from_request())
+    if not user:
+        response = _api_error('Invalid or expired API token. Generate a new one on the Settings page.', 401)
+        response.headers['WWW-Authenticate'] = 'Bearer'
+        return response
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form.to_dict() if request.form else {}
+    url = (data.get('url') or '').strip()
+    if not url:
+        return _api_error('URL is required.', 400)
+    # The iOS Share Sheet sometimes passes "Title https://..." as text.
+    match = re.search(r'https?://\S+', url)
+    if match:
+        url = match.group(0)
+    if len(url) > 500:
+        return _api_error('URL is too long.', 400)
+    try:
+        validate_public_url(url)
+    except UnsafeURLError:
+        return _api_error('Invalid URL. It must be a public http:// or https:// address.', 400)
+
+    target_price = data.get('target_price')
+    if target_price not in (None, ''):
+        try:
+            target_price = float(re.sub(r'[^\d.]', '', str(target_price)))
+        except ValueError:
+            return _api_error('Invalid target price format.', 400)
+    else:
+        target_price = None
+
+    open_url = url_for('index', _external=True)
+    existing = TrackedItem.query.filter_by(user_id=user.id, url=url).first()
+    if existing:
+        return _api_response({
+            'success': True,
+            'created': False,
+            'message': f'Already tracking: {existing.product_name}',
+            'item': _item_payload(existing),
+            'item_url': url_for('item_detail', item_id=existing.id, _external=True),
+        })
+
+    timeout_ms = get_playwright_timeout_ms()
+    try:
+        result = run_price_discovery(url, timeout_ms)
+    except PlaywrightTimeoutError:
+        return _api_error(f'Page took longer than {timeout_ms // 1000}s to load. Try again, '
+                          'or add it from the PriceTracker dashboard.', 504, open_url=open_url)
+    except Exception as e:
+        logger.exception("api_add_item discovery failed for %s", url)
+        return _api_error(f'Error loading page: {e}', 502, open_url=open_url)
+
+    if not result['price'] or not result['selector']:
+        return _api_error('Could not detect a price on this page. Add it from the PriceTracker '
+                          'dashboard and select the price manually.', 422,
+                          open_url=open_url, page_title=result['page_title'])
+
+    raw_price = result['price']
+    currency = detect_currency(raw_price)
+    price_value = parse_price_value(raw_price)
+    current_price = "{:.2f}".format(price_value) if price_value is not None else raw_price
+    if target_price is None:
+        target_price = round(price_value * (1 - DEFAULT_TARGET_DISCOUNT), 2) if price_value else 0.0
+
+    name = (result['page_title'] or '').strip()[:200] or urlparse(url).netloc
+    item = TrackedItem(
+        product_name=name,
+        url=url,
+        css_selector=result['selector'][:500],
+        current_price=current_price,
+        target_price="{:.2f}".format(target_price),
+        price_change_status='new',
+        currency=currency,
+        user_id=user.id,
+        needs_browser_check=False,
+        last_check_method='browser',
+        last_browser_check=datetime.now(),
+    )
+    db.session.add(item)
+    db.session.commit()
+    if price_value is not None:
+        db.session.add(PriceHistory(item_id=item.id, price=price_value))
+        db.session.commit()
+
+    return _api_response({
+        'success': True,
+        'created': True,
+        'message': f'Added: {name} ({currency}{current_price})',
+        'item': _item_payload(item),
+        'item_url': url_for('item_detail', item_id=item.id, _external=True),
+    }, 201)
 
 @app.route('/track_item', methods=['POST'])
 @login_required

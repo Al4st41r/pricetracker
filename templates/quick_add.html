@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <title>Quick Add - PriceTracker | Architools</title>
+    <link rel="stylesheet" href="{{ static_url('css/ao-styles.css') }}">
+    <link rel="stylesheet" href="{{ static_url('css/app.css') }}">
+</head>
+<body>
+    <!-- Navigation Header -->
+    <nav class="nav-header">
+        <div class="nav-header-container">
+            <h1><a href="{{ url_for('index') }}">PriceTracker</a></h1>
+            <div class="nav-header-nav">
+                <a href="{{ url_for('index') }}">Tracker</a>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <div class="page-container">
+        <div class="container-narrow">
+            <div class="card mt-3">
+                <h1>Quick Add</h1>
+
+                <p id="productUrl" class="code-block" hidden></p>
+
+                <div id="statusLoading" class="info-box mt-2" hidden>
+                    <span class="spinner"></span>Loading the page and detecting the price. This can take up to 30 seconds.
+                </div>
+
+                <div id="statusSuccess" class="flash flash-success mt-2" hidden>
+                    <p id="successMessage"></p>
+                    <p id="successPrices"></p>
+                </div>
+
+                <div id="statusError" class="flash flash-error mt-2" hidden>
+                    <p id="errorMessage"></p>
+                </div>
+
+                <div id="statusMissing" class="info-box info-box-warning mt-2" hidden>
+                    <p>No token or product address was received. Set up the bookmarklet from <a href="{{ url_for('settings') }}">Settings</a>, then use it on a product page.</p>
+                </div>
+
+                <div class="mt-2">
+                    <a id="itemLink" href="#" class="btn btn-primary" hidden>View item</a>
+                    <a id="openLink" href="#" class="btn btn-secondary" hidden>Open dashboard</a>
+                    <button type="button" id="retryBtn" class="btn btn-warning" hidden>Try again</button>
+                    <a href="{{ url_for('index') }}" class="btn btn-secondary">Dashboard</a>
+                    <button type="button" id="closeBtn" class="btn btn-secondary">Close this tab</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Footer -->
+    <footer>
+        <p>&copy; 2025 Architools. PriceTracker</p>
+    </footer>
+
+    <script>
+        (function() {
+            const API_URL = {{ url_for('api_add_item')|tojson }};
+            const params = new URLSearchParams(location.hash.slice(1));
+            const token = params.get('t');
+            const pageUrl = params.get('u');
+            history.replaceState(null, '', location.pathname);
+
+            const $ = function(id) { return document.getElementById(id); };
+            const show = function(id, on) { $(id).hidden = !on; };
+            const safeHref = function(value) {
+                try {
+                    const u = new URL(value, location.href);
+                    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+                } catch (e) { return null; }
+            };
+            const setLink = function(id, value) {
+                const href = value ? safeHref(value) : null;
+                if (href) { $(id).href = href; }
+                show(id, !!href);
+            };
+
+            $('closeBtn').addEventListener('click', function() { window.close(); });
+
+            if (!token || !pageUrl) {
+                show('statusMissing', true);
+                return;
+            }
+
+            $('productUrl').textContent = pageUrl;
+            show('productUrl', true);
+
+            async function send() {
+                ['statusSuccess', 'statusError', 'retryBtn', 'itemLink', 'openLink'].forEach(function(id) { show(id, false); });
+                show('statusLoading', true);
+                let data = null;
+                let errorText = null;
+                try {
+                    const resp = await fetch(API_URL, {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token},
+                        body: JSON.stringify({url: pageUrl})
+                    });
+                    try { data = await resp.json(); } catch (e) { data = null; }
+                    if (!data) {
+                        errorText = 'Unexpected response from the server (HTTP ' + resp.status + ').';
+                    } else if (!resp.ok || !data.success) {
+                        errorText = data.error || ('Request failed (HTTP ' + resp.status + ').');
+                    }
+                } catch (e) {
+                    errorText = 'Could not reach PriceTracker. Check your connection and try again.';
+                }
+                show('statusLoading', false);
+                if (errorText) {
+                    $('errorMessage').textContent = errorText;
+                    show('statusError', true);
+                    setLink('openLink', data && data.open_url);
+                    show('retryBtn', true);
+                    return;
+                }
+                $('successMessage').textContent = data.message || 'Item added.';
+                const item = data.item || {};
+                const parts = [];
+                if (item.current_price !== undefined && item.current_price !== null) { parts.push('Current price: ' + item.current_price); }
+                if (item.target_price !== undefined && item.target_price !== null) { parts.push('Target price: ' + item.target_price); }
+                $('successPrices').textContent = parts.join(' | ');
+                show('statusSuccess', true);
+                setLink('itemLink', data.item_url);
+            }
+
+            $('retryBtn').addEventListener('click', send);
+            send();
+        })();
+    </script>
+</body>
+</html>

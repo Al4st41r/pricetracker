@@ -14,6 +14,7 @@ A Flask web application that monitors product prices from online stores and aler
 - Multi-currency support (USD, EUR, GBP)
 - Website-specific parsers for automatic price extraction
 - User authentication and settings management
+- Bookmarklet and iOS Share Sheet shortcut to add items in one tap (personal API token)
 
 ## Quick Start
 
@@ -71,6 +72,37 @@ sudo systemctl restart pricetracker.service
 ```
 
 The active schedule is shown on the Settings page, under the account details.
+
+## Adding items from other apps
+
+A bookmarklet (desktop and mobile Safari) and an iOS Shortcut (Share Sheet) add the current product page without opening the dashboard. Both use a personal API token.
+
+1. Open **Settings** and select **Generate token**. Only a SHA-256 hash of the token is stored, so the token, the bookmarklet and the Shortcut values are shown once. Regenerate the token if it is lost or leaked; this disables the old bookmarklet and Shortcut. **Revoke token** disables it without a replacement.
+2. Tokens expire after `API_TOKEN_TTL_DAYS` days (default `90`; `0` = no expiry).
+3. The Settings page contains the bookmarklet link and a step-by-step iOS Shortcuts guide.
+
+The bookmarklet opens `/quick_add` in a new tab with the token and page URL in the URL fragment (not sent to the server or logged). That page strips the fragment and calls the API. This avoids the Content Security Policy that many shops apply to in-page requests.
+
+### API
+
+`POST /pricetracker/api/add_item`
+
+| Item | Value |
+|---|---|
+| Header | `Authorization: Bearer <token>` |
+| Body (JSON) | `{"url": "https://...", "target_price": 12.50}` (`target_price` optional; default 10% below the detected price) |
+| 201 | Item added: `{"success": true, "created": true, "message": "...", "item": {...}, "item_url": "..."}` |
+| 200 | URL already tracked: `"created": false` |
+| 400 / 401 | Invalid URL or body / missing, invalid or expired token |
+| 422 / 502 / 504 | No price detected / page error / page load timeout; `open_url` links to the dashboard for manual entry |
+
+The endpoint runs the same Playwright discovery as `/discover_price`, so a request takes 5 to 30 seconds. CORS is open (`*`) because the endpoint uses bearer tokens, not cookies.
+
+```bash
+curl -X POST https://architools.drawingtable.net/pricetracker/api/add_item \
+  -H "Authorization: Bearer pt_..." -H "Content-Type: application/json" \
+  -d '{"url": "https://www.example.com/product"}'
+```
 
 ## Project Structure
 

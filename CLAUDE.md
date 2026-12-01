@@ -117,6 +117,13 @@ Price checking runs in a separate daemon thread using the `schedule` library (co
 - Runs `check_prices()` function within Flask app context
 - Updates database with new prices and sends email alerts when target prices are met
 
+### Bookmarklet / iOS Shortcut API
+
+- `POST /api/add_item` authenticates with `Authorization: Bearer <token>` (not the session), runs `run_price_discovery()` (shared with `/discover_price`) and creates the item. CORS is open because no cookies are used.
+- Tokens: `User.api_token_hash` (SHA-256 only), `api_token_created_at`, `api_token_expires_at`; TTL from `API_TOKEN_TTL_DAYS` (default 90, 0 = none). Generated/revoked from Settings (`/settings/api_token`, `/settings/api_token/revoke`); the plaintext is shown once.
+- The bookmarklet opens `/quick_add#t=<token>&u=<url>`, which strips the fragment and calls the API (avoids shop CSP blocking in-page requests).
+- Tests: `tests/test_api_add_item.py` (discovery is monkeypatched).
+
 ### Deployment-Specific Configuration
 
 **ProxyFix Middleware**: Required for running under `/pricetracker` sub-path:
