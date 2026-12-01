@@ -8,7 +8,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Playwright 1.57 cannot install deps on ubuntu-latest (26.04)
     timeout-minutes: 20
 
     steps:
@@ -34,4 +34,4 @@ jobs:
         env:
           SECRET_KEY: ci-test-secret-key-do-not-use-in-production
           JS_APP_ROOT: ""
-        run: uv run pytest tests/e2e/ -v --tb=short --headless
+        run: uv run pytest tests/e2e/ -v --tb=short
