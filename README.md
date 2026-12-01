@@ -171,7 +171,7 @@ The parser will be automatically loaded at startup.
 
 ## Known Issues
 
-- **Timeout:** Pages taking >30 seconds to load will timeout
+- **Timeout:** Browser page loads time out after `PLAYWRIGHT_TIMEOUT_MS` (default 30000 ms; see `.env.example`). Slow pages can be given a per-item override of 5-300 seconds via Edit > Timeout (s) on the dashboard. Items whose last scheduled check timed out or failed show a "Last check timed out" or "Last check failed" badge in the Method column.
 - **Email notifications:** Currently a placeholder function (not implemented)
 
 ## Dependencies

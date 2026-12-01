@@ -198,7 +198,7 @@ fetch(`${APPLICATION_ROOT}/discover_price`, {
 
 **Static asset caching**: Templates must reference local CSS/JS with `{{ static_url('path') }}`, not `url_for('static', ...)`. `static_url()` appends a content hash (`?v=<md5[:8]>`, memoised by mtime and size), In production nginx serves `/pricetracker/static/` directly with `expires 1y` and `Cache-Control: public, immutable` (in `architools.conf`); an `after_request` hook applies equivalent headers to versioned URLs when Flask serves static files in development. Browsers therefore load updated files automatically; no hard refresh is needed.
 
-**Timeout Handling**: Pages that take >30 seconds to load will timeout. Error message returned to user.
+**Timeout Handling**: Page loads use `PLAYWRIGHT_TIMEOUT_MS` (default 30000, clamped 5000-300000), overridable per item via `TrackedItem.page_timeout_ms` (set from the dashboard edit row). Scheduled checks record `last_check_status` ('ok' | 'timeout' | 'failed'), `last_check_error` and `last_checked_at`; the dashboard shows a badge for timeouts and failures. New columns are added to existing databases by `ensure_schema()`.
 
 ### Phase 2 vs Phase 1 Comparison
 

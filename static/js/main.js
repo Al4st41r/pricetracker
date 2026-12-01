@@ -118,12 +118,22 @@ function renderTable(items) {
         const method = item['Last Check Method'] || 'unknown';
         const needsBrowser = item['Needs Browser Check'] ? ' <span title="Requires browser emulation" style="cursor:help;">🌐</span>' : '';
 
+        let checkStatusBadge = '';
+        const checkStatus = item['Last Check Status'];
+        if (checkStatus === 'timeout' || checkStatus === 'failed') {
+            const label = checkStatus === 'timeout' ? 'Last check timed out' : 'Last check failed';
+            const checkedAt = item['Last Checked At'] ? new Date(item['Last Checked At']).toLocaleString() : '';
+            const titleText = [item['Last Check Error'], checkedAt ? `Checked: ${checkedAt}` : ''].filter(Boolean).join(' | ');
+            checkStatusBadge = ` <span class="check-status-badge check-status-${checkStatus}" title="${escapeHtml(titleText)}">${label}</span>`;
+        }
+        const timeoutNote = item['Page Timeout Ms'] ? ` <span class="timeout-note">timeout ${escapeHtml(String(Math.round(item['Page Timeout Ms'] / 1000)))}s</span>` : '';
+
         row.innerHTML = `
             <td data-field="Product Name"><a href="${APPLICATION_ROOT}/item/${encodeURIComponent(item['id'])}" class="item-link">${escapeHtml(item['Product Name'])}</a> ${saleBadge}${needsBrowser}</td>
             <td data-field="URL"><a href="${escapeHtml(safeHref(item['URL']))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(item['URL'])}">${escapeHtml(item['URL'].substring(0, 30))}...</a></td>
             <td data-field="Current Price">${formatCurrency(item['Current Price'], item['Currency'])}${priceChangeIndicator}</td>
             <td data-field="Target Price">${formatCurrency(item['Target Price'], item['Currency'])}</td>
-            <td data-field="Method"><span class="badge badge-info" style="font-size: 0.7em; padding: 2px 6px; background: #eee; border-radius: 4px; color: #666;">${method}</span></td>
+            <td data-field="Method"><span class="badge badge-info" style="font-size: 0.7em; padding: 2px 6px; background: #eee; border-radius: 4px; color: #666;">${escapeHtml(method)}</span>${checkStatusBadge}${timeoutNote}</td>
             <td data-field="Actions">
                 <button class="edit-btn">Edit</button>
                 <button class="delete-btn">Delete</button>
@@ -317,6 +327,10 @@ document.addEventListener('DOMContentLoaded', function() {
 
             nameCell.innerHTML = `<input type="text" value="${escapeHtml(currentName)}">`;
             priceCell.innerHTML = `<input type="text" value="${escapeHtml(currentPrice)}">`;
+            const methodCell = row.querySelector('td[data-field="Method"]');
+            const editItem = allItems.find(i => String(i['id']) === String(row.dataset.id));
+            const timeoutSecs = editItem && editItem['Page Timeout Ms'] ? Math.round(editItem['Page Timeout Ms'] / 1000) : '';
+            methodCell.insertAdjacentHTML('beforeend', `<div class="timeout-edit"><label>Timeout (s) <input type="number" class="page-timeout-input" min="5" max="300" step="1" placeholder="default" value="${escapeHtml(String(timeoutSecs))}"></label></div>`);
             actionsCell.innerHTML = '<button class="save-btn">Save</button><button class="cancel-btn">Cancel</button>';
         }
 
@@ -337,6 +351,10 @@ document.addEventListener('DOMContentLoaded', function() {
             formData.append('id', row.dataset.id);
             formData.append('product_name', newName);
             formData.append('target_price', newPrice);
+            const timeoutInput = row.querySelector('td[data-field="Method"] .page-timeout-input');
+            if (timeoutInput) {
+                formData.append('page_timeout_seconds', timeoutInput.value);
+            }
 
             fetch(`${APPLICATION_ROOT}/update_item`, {
                     method: 'POST',

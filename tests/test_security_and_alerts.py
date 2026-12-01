@@ -214,7 +214,7 @@ def test_check_item_sends_user_agent_and_ignores_error_pages(app, user, monkeypa
         return Page()
 
     monkeypatch.setattr(app_module, 'safe_get', fake_get)
-    monkeypatch.setattr(app_module, 'browser_check_price', lambda url: (None, None))
+    monkeypatch.setattr(app_module, 'browser_check_price', lambda url, timeout_ms=None: (None, None))
     item_id = _make_item(app, user['id'])
     with app.app_context():
         item = db.session.get(TrackedItem, item_id)

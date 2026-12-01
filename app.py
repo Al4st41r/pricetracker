@@ -93,6 +93,12 @@ class TrackedItem(db.Model):
     needs_browser_check = db.Column(db.Boolean, default=False)
     last_check_method = db.Column(db.String(50))
     last_browser_check = db.Column(db.DateTime)
+    # Per-item Playwright page-load timeout override (ms); None = PLAYWRIGHT_TIMEOUT_MS
+    page_timeout_ms = db.Column(db.Integer)
+    # Outcome of the most recent scheduled check: 'ok' | 'timeout' | 'failed'
+    last_check_status = db.Column(db.String(20))
+    last_check_error = db.Column(db.String(200))
+    last_checked_at = db.Column(db.DateTime)
 
 class PriceHistory(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -333,11 +339,28 @@ def _register_rate_limited(ip):
     _register_attempts[ip] = recent
     return limited
 
+_ADDED_COLUMNS = {
+    'user': {'created_at': 'DATETIME'},
+    'tracked_item': {
+        'page_timeout_ms': 'INTEGER',
+        'last_check_status': 'VARCHAR(20)',
+        'last_check_error': 'VARCHAR(200)',
+        'last_checked_at': 'DATETIME',
+    },
+}
+
 def ensure_schema():
     """Add columns introduced after the first release (SQLite has no auto-migrate)."""
-    cols = [r[1] for r in db.session.execute(db.text("PRAGMA table_info(user)"))]
-    if cols and 'created_at' not in cols:
-        db.session.execute(db.text("ALTER TABLE user ADD COLUMN created_at DATETIME"))
+    changed = False
+    for table, columns in _ADDED_COLUMNS.items():
+        cols = [r[1] for r in db.session.execute(db.text(f"PRAGMA table_info({table})"))]
+        if not cols:
+            continue
+        for name, col_type in columns.items():
+            if name not in cols:
+                db.session.execute(db.text(f"ALTER TABLE {table} ADD COLUMN {name} {col_type}"))
+                changed = True
+    if changed:
         db.session.commit()
 
 @app.route('/register', methods=['GET', 'POST'])
@@ -438,6 +461,39 @@ def proxy():
     except Exception as e:
         return jsonify({'error': f'Unexpected error: {str(e)}'}), 500
 
+DEFAULT_PLAYWRIGHT_TIMEOUT_MS = 30000
+MIN_PLAYWRIGHT_TIMEOUT_MS = 5000
+MAX_PLAYWRIGHT_TIMEOUT_MS = 300000
+
+
+def get_playwright_timeout_ms(environ=None):
+    """Global Playwright page-load timeout (ms) from PLAYWRIGHT_TIMEOUT_MS.
+
+    Invalid values fall back to 30000; valid values are clamped to 5000-300000.
+    """
+    env = os.environ if environ is None else environ
+    raw = (env.get('PLAYWRIGHT_TIMEOUT_MS') or '').strip()
+    if not raw:
+        return DEFAULT_PLAYWRIGHT_TIMEOUT_MS
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("Invalid PLAYWRIGHT_TIMEOUT_MS=%r; using %s", raw, DEFAULT_PLAYWRIGHT_TIMEOUT_MS)
+        return DEFAULT_PLAYWRIGHT_TIMEOUT_MS
+    return max(MIN_PLAYWRIGHT_TIMEOUT_MS, min(MAX_PLAYWRIGHT_TIMEOUT_MS, value))
+
+
+def effective_timeout_ms(item=None):
+    """Per-item override if set, otherwise the global default."""
+    if item is not None and item.page_timeout_ms:
+        return max(MIN_PLAYWRIGHT_TIMEOUT_MS, min(MAX_PLAYWRIGHT_TIMEOUT_MS, item.page_timeout_ms))
+    return get_playwright_timeout_ms()
+
+
+class BrowserCheckTimeout(Exception):
+    """Playwright page load exceeded the configured timeout."""
+
+
 @app.route('/discover_price', methods=['POST'])
 @login_required
 def discover_price():
@@ -456,6 +512,7 @@ def discover_price():
     except UnsafeURLError:
         return jsonify({'error': 'Invalid URL. It must be a public http:// or https:// address.'}), 400
 
+    timeout_ms = get_playwright_timeout_ms()
     try:
         with sync_playwright() as p:
             # Launch browser
@@ -469,7 +526,7 @@ def discover_price():
 
             # Navigate to the page
             print(f"Navigating to {url}...")
-            page.goto(url, wait_until='networkidle', timeout=30000)
+            page.goto(url, wait_until='networkidle', timeout=timeout_ms)
 
             # Wait a bit for any dynamic content
             page.wait_for_timeout(2000)
@@ -575,7 +632,7 @@ def discover_price():
                 })
 
     except PlaywrightTimeoutError:
-        return jsonify({'error': 'Page took too long to load. Please try again.'}), 500
+        return jsonify({'error': f'Page took longer than {timeout_ms // 1000}s to load. Please try again.'}), 504
     except Exception as e:
         print(f"Error in discover_price: {e}")
         import traceback
@@ -701,7 +758,11 @@ def get_tracked_items():
         'Currency': item.currency,
         'Needs Browser Check': item.needs_browser_check,
         'Last Check Method': item.last_check_method,
-        'Last Browser Check': item.last_browser_check.isoformat() if item.last_browser_check else None
+        'Last Browser Check': item.last_browser_check.isoformat() if item.last_browser_check else None,
+        'Last Check Status': item.last_check_status,
+        'Last Check Error': item.last_check_error,
+        'Last Checked At': item.last_checked_at.isoformat() if item.last_checked_at else None,
+        'Page Timeout Ms': item.page_timeout_ms
     } for item in items])
 
 @app.route('/item/<int:item_id>')
@@ -750,6 +811,22 @@ def update_item():
         formatted_target_price = "{:.2f}".format(float(new_target_price))
     except (ValueError, TypeError):
         return jsonify({'error': 'Invalid target price format for update'}), 400
+
+    # Optional per-item page-load timeout override, in seconds. Empty clears it.
+    if 'page_timeout_seconds' in request.form:
+        raw_timeout = request.form.get('page_timeout_seconds', '').strip()
+        if raw_timeout:
+            min_s = MIN_PLAYWRIGHT_TIMEOUT_MS // 1000
+            max_s = MAX_PLAYWRIGHT_TIMEOUT_MS // 1000
+            try:
+                timeout_s = int(raw_timeout)
+            except ValueError:
+                timeout_s = None
+            if timeout_s is None or not min_s <= timeout_s <= max_s:
+                return jsonify({'error': f'Page timeout must be a whole number of seconds between {min_s} and {max_s}'}), 400
+            item.page_timeout_ms = timeout_s * 1000
+        else:
+            item.page_timeout_ms = None
 
     item.product_name = new_product_name
     item.target_price = formatted_target_price
@@ -818,11 +895,14 @@ Target Price: {item.currency}{item.target_price}
         item.last_check_method = method
         return True
 
-def browser_check_price(url):
+def browser_check_price(url, timeout_ms=None):
     """
     Use Playwright to get price from a URL.
     Returns (price_str, selector) or (None, None).
+    Raises BrowserCheckTimeout if the page load exceeds timeout_ms.
     """
+    if timeout_ms is None:
+        timeout_ms = get_playwright_timeout_ms()
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -833,7 +913,7 @@ def browser_check_price(url):
             page = context.new_page()
             guard_browser_page(page)
             validate_public_url(url)
-            page.goto(url, wait_until='networkidle', timeout=30000)
+            page.goto(url, wait_until='networkidle', timeout=timeout_ms)
             page.wait_for_timeout(2000)
 
             # Use the same auto-detection script as discover_price
@@ -874,6 +954,9 @@ def browser_check_price(url):
             browser.close()
             if price_data:
                 return price_data['price'], price_data['selector']
+    except PlaywrightTimeoutError as e:
+        print(f"Browser check timed out for {url} after {timeout_ms}ms: {e}")
+        raise BrowserCheckTimeout(f"Page load timed out after {timeout_ms // 1000}s") from e
     except Exception as e:
         print(f"Browser check failed for {url}: {e}")
     return None, None
@@ -922,10 +1005,15 @@ def check_item(item):
         if not item.last_browser_check or (datetime.now() - item.last_browser_check) > timedelta(days=7):
             time_for_weekly_check = True
 
+    timeout_error = None
     if not new_price_str or time_for_weekly_check:
         reason = "Failure" if not new_price_str else "Weekly check"
         print(f"Attempting browser check for {item.product_name} (Reason: {reason})")
-        browser_price, new_selector = browser_check_price(item.url)
+        try:
+            browser_price, new_selector = browser_check_price(item.url, effective_timeout_ms(item))
+        except BrowserCheckTimeout as e:
+            browser_price, new_selector = None, None
+            timeout_error = str(e)
         if browser_price:
             # If we got here because of failure, mark as needs browser
             if not new_price_str:
@@ -941,8 +1029,17 @@ def check_item(item):
         else:
             print(f"Browser check failed for {item.product_name}")
 
+    item.last_checked_at = datetime.now()
     if new_price_str:
         update_item_price(item, new_price_str, method)
+        item.last_check_status = 'ok'
+        item.last_check_error = None
+    elif timeout_error:
+        item.last_check_status = 'timeout'
+        item.last_check_error = timeout_error[:200]
+    else:
+        item.last_check_status = 'failed'
+        item.last_check_error = 'No price found by parser, CSS selector or browser check'
 
 def check_prices():
     with app.app_context():
@@ -955,10 +1052,24 @@ def check_prices():
                     continue
                 check_item(item)
                 db.session.commit()
-            except Exception:
+            except Exception as e:
                 logger.exception("Price check failed for item %s", item_id)
                 db.session.rollback()
+                _record_check_failure(item_id, f"Check error: {e}")
         print("Price checking complete.")
+
+def _record_check_failure(item_id, message):
+    """Best-effort: mark an item as failed after an unexpected error."""
+    try:
+        item = db.session.get(TrackedItem, item_id)
+        if item is not None:
+            item.last_check_status = 'failed'
+            item.last_check_error = message[:200]
+            item.last_checked_at = datetime.now()
+            db.session.commit()
+    except Exception:
+        logger.exception("Could not record check failure for item %s", item_id)
+        db.session.rollback()
 
 def safe_check_prices():
     """Scheduled wrapper: no failure may escape and end the scheduler thread."""
