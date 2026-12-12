@@ -1,44 +1,14 @@
 /* PriceTracker Custom Styles */
 /* Updated to match Architools v2 Design System - Flat design */
 
-/* Page Content / iFrame Container */
+/* Page Content Container */
 #page-content {
     margin-top: var(--spacing-xl);
     border: 2px solid var(--color-border);
     overflow: auto;
 }
 
-/* Only apply size when iframe exists */
-#page-content:has(.page-iframe) {
-    min-width: 600px;
-    min-height: 600px;
-}
-
-.page-iframe {
-    width: 100% !important;
-    min-width: 600px !important;
-    height: 600px !important;
-    min-height: 600px !important;
-    border: none;
-    display: block;
-    background: white;
-}
-
-/* Force iframe size even on mobile */
 @media screen and (max-width: 768px) {
-    #page-content:has(.page-iframe) {
-        min-width: 600px;
-        min-height: 600px;
-        overflow: auto;
-    }
-
-    .page-iframe {
-        min-width: 600px !important;
-        min-height: 600px !important;
-        width: 100% !important;
-        height: 600px !important;
-    }
-
     /* Ensure modal works on mobile */
     .modal {
         position: fixed !important;

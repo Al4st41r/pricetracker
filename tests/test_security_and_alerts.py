@@ -1,4 +1,4 @@
-"""Unit tests (no browser) for SSRF protection, auth on /proxy, alerts and the check job."""
+"""Unit tests (no browser) for SSRF protection, auth on routes, alerts and the check job."""
 
 import itertools
 import os
@@ -101,15 +101,37 @@ def test_safe_get_follows_public_redirects(monkeypatch):
 
 # --- routes -----------------------------------------------------------------------
 
-def test_proxy_requires_login(client):
-    resp = client.get('/proxy?url=https://93.184.216.34/')
+def test_proxy_route_removed(logged_in):
+    assert logged_in.get('/proxy?url=https://93.184.216.34/').status_code == 404
+
+
+def test_discover_price_requires_login(client):
+    resp = client.post('/discover_price', json={'url': 'https://93.184.216.34/'})
     assert resp.status_code == 302
     assert '/login' in resp.headers['Location']
 
 
-def test_proxy_rejects_internal_address(logged_in):
-    resp = logged_in.get('/proxy?url=http://127.0.0.1:5012/')
-    assert resp.status_code == 400
+def test_discover_price_returns_detection(logged_in, monkeypatch):
+    monkeypatch.setattr(app_module, 'run_price_discovery', lambda url, timeout_ms=None: {
+        'price': '£12.99', 'selector': '.price', 'page_title': 'Widget',
+        'screenshot': 'aGVsbG8=', 'highlighted': True,
+    })
+    data = logged_in.post('/discover_price', json={'url': 'https://93.184.216.34/p'}).get_json()
+    assert data == {'success': True, 'price': '£12.99', 'selector': '.price',
+                    'page_title': 'Widget', 'screenshot': 'aGVsbG8=', 'highlighted': True}
+
+
+def test_discover_price_no_detection_still_returns_screenshot(logged_in, monkeypatch):
+    monkeypatch.setattr(app_module, 'run_price_discovery', lambda url, timeout_ms=None: {
+        'price': None, 'selector': None, 'page_title': 'Widget',
+        'screenshot': 'aGVsbG8=', 'highlighted': False,
+    })
+    resp = logged_in.post('/discover_price', json={'url': 'https://93.184.216.34/p'})
+    data = resp.get_json()
+    assert resp.status_code == 200
+    assert data['success'] is False
+    assert 'error' not in data  # the frontend treats 'error' as fatal and hides the manual form
+    assert data['screenshot'] == 'aGVsbG8='
 
 
 def test_debug_route_removed(client):

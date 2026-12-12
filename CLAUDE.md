@@ -99,7 +99,6 @@ bash backup.sh <new_version>
 
 **Static Files** (served directly by Nginx in production):
 - `static/js/main.js`: Main application logic, table management, AJAX calls
-- `static/js/inspector.js`: Advanced price element detection with automatic heuristics
 - `static/css/style.css`: Application styling
 
 **Templates**:
@@ -108,7 +107,7 @@ bash backup.sh <new_version>
 - `settings.html`: User settings (email notifications, password reset)
 - `about.html`: Usage instructions
 
-**Inspector Feature**: Client-side tool that allows users to visually select price elements on webpages. Uses auto-detection heuristics to suggest price elements.
+**Price selection**: done server-side by Playwright in `/discover_price`, which returns a screenshot with the detected price element outlined in red.
 
 ### Background Tasks
 

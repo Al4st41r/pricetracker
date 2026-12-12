@@ -278,7 +278,7 @@ def test_discover_price_shape(logged_in, monkeypatch):
     r = logged_in.post('/discover_price', json={'url': PUBLIC_URL})
     assert r.status_code == 200
     assert r.get_json() == {'success': True, 'price': '£20.00', 'selector': '.price',
-                            'page_title': 'Widget', 'screenshot': 'abc'}
+                            'page_title': 'Widget', 'screenshot': 'abc', 'highlighted': False}
 
 
 def test_discover_price_not_found(logged_in, monkeypatch):

@@ -113,8 +113,7 @@ pricetracker/
 │   ├── css/
 │   │   └── style.css       # Application styles
 │   └── js/
-│       ├── main.js         # Main application logic
-│       └── inspector.js    # Price element detection
+│       └── main.js         # Main application logic
 ├── templates/
 │   ├── index.html          # Main tracking interface
 │   ├── login.html          # Login page

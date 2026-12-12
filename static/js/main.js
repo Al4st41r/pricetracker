@@ -418,6 +418,11 @@ document.getElementById('track-form').addEventListener('submit', function(event)
                             <img src="data:image/png;base64,${escapeHtml(data.screenshot)}"
                                  style="max-width: 100%; border: 2px solid var(--color-border);"
                                  alt="Page screenshot">
+                            ${data.success && data.highlighted ? `
+                                <p class="text-muted" style="margin-top: var(--spacing-sm);">The detected price is outlined in red in the screenshot.</p>
+                            ` : data.success ? `
+                                <p class="text-muted" style="margin-top: var(--spacing-sm);">Detected price: ${escapeHtml(data.price)} (it could not be outlined in the screenshot).</p>
+                            ` : ''}
                         </div>
                         <form id="confirm-track-form" style="margin-top: var(--spacing-lg);">
                             <div class="form-group">
@@ -437,7 +442,7 @@ document.getElementById('track-form').addEventListener('submit', function(event)
                             <div class="form-group">
                                 <label for="confirm-selector">CSS Selector:</label>
                                 <input type="text" id="confirm-selector" value="${escapeHtml(data.selector || '')}"
-                                       placeholder="Leave empty to use auto-detect" readonly>
+                                       placeholder="e.g. .product-price">
                             </div>
                             <button type="submit" class="btn btn-primary">Track This Item</button>
                             <button type="button" class="btn btn-secondary" onclick="document.getElementById('page-content').innerHTML = ''">Cancel</button>

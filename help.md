@@ -27,7 +27,6 @@ Showing up to 200 items (files + folders). Folders or files indicated with ... c
 │   ├───css/
 │   │   └───style.css
 │   └───js/
-│       ├───inspector.js
 │       └───main.js
 └───templates/
     └───index.html

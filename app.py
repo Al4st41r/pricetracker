@@ -534,56 +534,6 @@ def reset_password_request():
     )
     return redirect(url_for('settings'))
 
-@app.route('/proxy')
-@login_required
-def proxy():
-    url = request.args.get('url')
-    if not url:
-        return jsonify({'error': 'URL is required'}), 400
-
-    try:
-        validate_public_url(url)
-    except UnsafeURLError:
-        return jsonify({'error': 'Invalid URL. It must be a public http:// or https:// address.'}), 400
-
-    try:
-        headers = {'User-Agent': USER_AGENT}
-        response = safe_get(url, headers=headers, timeout=10)
-        response.encoding = 'utf-8'
-        response.raise_for_status()  # Raise an exception for bad status codes
-
-        soup = BeautifulSoup(response.text, 'html.parser')
-
-        # Remove CSP meta tags
-        for tag in soup.find_all('meta', attrs={'http-equiv': re.compile('Content-Security-Policy', re.IGNORECASE)}):
-            tag.decompose()
-
-        base_url = response.url
-
-        # Rewrite relative URLs to absolute URLs
-        for tag in soup.find_all(['link', 'script', 'img'], href=True):
-            tag['href'] = urljoin(base_url, tag['href'])
-        for tag in soup.find_all(['script', 'img'], src=True):
-            tag['src'] = urljoin(base_url, tag['src'])
-
-        return jsonify({'html': str(soup)})
-    except requests.exceptions.HTTPError as e:
-        status_code = e.response.status_code if e.response else 0
-        if status_code == 403:
-            return jsonify({'error': 'This website is blocking automated access (403 Forbidden). This site requires browser emulation to track prices.'}), 403
-        elif status_code == 404:
-            return jsonify({'error': 'Product page not found (404). Please check the URL is correct.'}), 404
-        else:
-            return jsonify({'error': f'HTTP {status_code} error accessing this website.'}), 500
-    except UnsafeURLError:
-        return jsonify({'error': 'Invalid URL. It must be a public http:// or https:// address.'}), 400
-    except requests.exceptions.Timeout:
-        return jsonify({'error': 'Request timed out. The website took too long to respond.'}), 500
-    except requests.exceptions.RequestException as e:
-        return jsonify({'error': f'Could not access website: {str(e)}'}), 500
-    except Exception as e:
-        return jsonify({'error': f'Unexpected error: {str(e)}'}), 500
-
 DEFAULT_PLAYWRIGHT_TIMEOUT_MS = 30000
 MIN_PLAYWRIGHT_TIMEOUT_MS = 5000
 MAX_PLAYWRIGHT_TIMEOUT_MS = 300000
@@ -676,6 +626,7 @@ PRICE_DETECTION_JS = '''() => {
             }
 
             return {
+                el: el,
                 price: match[1],
                 score: score,
                 selector: selector,
@@ -688,15 +639,37 @@ PRICE_DETECTION_JS = '''() => {
     // Sort by score
     rankedElements.sort((a, b) => b.score - a.score);
 
-    return rankedElements[0] || null;
+    const best = rankedElements[0];
+    if (!best) return null;
+
+    // Mark the chosen element so the screenshot can show it outlined.
+    best.el.setAttribute('data-pricetracker-detected', '1');
+    return {
+        price: best.price,
+        score: best.score,
+        selector: best.selector,
+        text: best.text
+    };
+}'''
+
+HIGHLIGHT_DETECTED_JS = '''() => {
+    const el = document.querySelector('[data-pricetracker-detected]');
+    if (!el) return false;
+    el.scrollIntoView({block: 'center', inline: 'nearest'});
+    el.style.setProperty('outline', '4px solid #e00000', 'important');
+    el.style.setProperty('outline-offset', '3px', 'important');
+    el.style.setProperty('background-color', 'rgba(255, 230, 0, 0.45)', 'important');
+    return true;
 }'''
 
 
 def run_price_discovery(url, timeout_ms=None):
     """Load url in headless Chromium and auto-detect its price.
 
-    Returns {'price', 'selector', 'page_title', 'screenshot'}; price and
-    selector are None when nothing was detected. Raises PlaywrightTimeoutError
+    Returns {'price', 'selector', 'page_title', 'screenshot', 'highlighted'};
+    price and selector are None when nothing was detected. When a price is
+    found the element is scrolled into view and outlined before the screenshot
+    is taken; 'highlighted' reports whether that succeeded. Raises PlaywrightTimeoutError
     when the page does not load within timeout_ms. The caller must have
     validated url with validate_public_url().
     """
@@ -719,6 +692,13 @@ def run_price_discovery(url, timeout_ms=None):
 
             page_title = page.title()
             price_data = page.evaluate(PRICE_DETECTION_JS)
+            highlighted = False
+            if price_data:
+                try:
+                    highlighted = bool(page.evaluate(HIGHLIGHT_DETECTED_JS))
+                    page.wait_for_timeout(300)  # let scrolling settle
+                except Exception as e:  # highlighting is cosmetic; never fail discovery
+                    logger.warning("Could not highlight detected price on %s: %s", url, e)
             screenshot_bytes = page.screenshot(full_page=False)
         finally:
             browser.close()
@@ -728,6 +708,7 @@ def run_price_discovery(url, timeout_ms=None):
         'selector': price_data['selector'] if price_data else None,
         'page_title': page_title,
         'screenshot': base64.b64encode(screenshot_bytes).decode('utf-8'),
+        'highlighted': highlighted,
     }
 
 
@@ -766,13 +747,15 @@ def discover_price():
             'price': result['price'],
             'selector': result['selector'],
             'page_title': result['page_title'],
-            'screenshot': result['screenshot']
+            'screenshot': result['screenshot'],
+            'highlighted': result.get('highlighted', False),
         })
     return jsonify({
         'success': False,
-        'error': 'Could not auto-detect price on this page. Please use the manual inspector.',
+        'message': 'Could not auto-detect a price on this page. Enter the price and CSS selector manually.',
         'page_title': result['page_title'],
-        'screenshot': result['screenshot']
+        'screenshot': result['screenshot'],
+        'highlighted': False,
     })
 
 
